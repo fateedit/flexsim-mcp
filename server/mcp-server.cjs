@@ -768,15 +768,17 @@ async function executeTool(name, args) {
       break
     }
     case 'set_loc': {
-      // 不依赖模型侧 set_loc handler：用 template 直接写 spatial 坐标节点（x/y/z）
+      // 不依赖模型侧 set_loc handler：用 template 写坐标节点。
+      // ★ 必须按名字写 spatial/spatialx|y|z：货架（Rack）的 spatial/1..3 是【尺寸】（宽/深/高），
+      //   位置在 spatial/5..7；写 spatial/1..3 会改货架尺寸（深度变 0/负值后货架拒收货、上游积压）。
       const obj = String(args.object || '')
       const x = Number(args.x ?? 0)
       const y = Number(args.y ?? 0)
       const z = Number(args.z ?? 0)
       const parts = []
-      for (const [axis, v] of [['1', x], ['2', y], ['3', z]]) {
-        const r = await writeNode(cfg, `${obj}>spatial/${axis}`, String(v))
-        parts.push(`spatial/${axis}=${v}`)
+      for (const [node, v] of [['spatial/spatialx', x], ['spatial/spatialy', y], ['spatial/spatialz', z]]) {
+        const r = await writeNode(cfg, `${obj}>${node}`, String(v))
+        parts.push(`${node}=${v}`)
       }
       out = `已设置 ${obj} 位置：` + parts.join('，')
       break
