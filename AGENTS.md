@@ -18,11 +18,14 @@ AI 客户端  ←(stdio, JSON-RPC 2.0)→  mcp-server.cjs  ←(HTTP)→  FlexSim
 flexsim-mcp/
 ├── server/
 │   ├── mcp-server.cjs      ★ 唯一运行入口：stdio JSON-RPC + 工具执行器 + WebServer 自愈
-│   └── registry.json       ★ 单一事实源：25 工具定义 + guide + 3 prompts + catalog
+│   ├── registry.json       ★ 单一事实源：38 工具定义 + guide + 3 prompts + catalog
+│   ├── model-store.js      模型文件层：目录解析 / 名称校验 / 归档
+│   └── session-store.js    会话层：会话索引 / 备注 / 操作留痕
 ├── handlers/
 │   └── queryhandlers.t     ★ 4 个基础 handler（FlexSim 模型导入用，二进制树文件）
 ├── tests/
-│   └── test-mcp-protocol.cjs  端到端 stdio 协议测试（不需要 FlexSim）
+│   ├── test-mcp-protocol.cjs  端到端 stdio 协议测试（不需要 FlexSim）
+│   └── test-model-tools.cjs   模型文件 / 会话 / verify_handler 等离线测试（不需要 FlexSim）
 ├── docs/
 │   └── HANDLERS.md         handler 详解、执行模型、FlexScript 函数存在性实测
 ├── package.json            包元数据（无依赖，bin: flexsim-mcp）
@@ -40,12 +43,11 @@ flexsim-mcp/
 # 运行服务器
 node server/mcp-server.cjs
 
-# 协议测试（起真实 stdio 客户端，走完整 JSON-RPC 流程）
-node tests/test-mcp-protocol.cjs
+# 全部离线测试（协议测试 + 模型工具测试）
+npm test
 
-# 语法检查
-node --check server/mcp-server.cjs
-node -e "require('./server/registry.json'); console.log('registry ok')"
+# 语法检查（server 三个文件 + registry.json）
+npm run check
 ```
 
 > ⚠️ **端到端测试必须在允许 `child_process.spawn` + 管道的环境里跑。** 受限沙箱会 `spawn EPERM`，那不是测试失败。
@@ -64,9 +66,9 @@ node -e "require('./server/registry.json'); console.log('registry ok')"
 
 ## 测试要求
 
-- 新增工具后，在 `tests/test-mcp-protocol.cjs` 里补断言（至少覆盖：工具出现在 `tools/list`、schema 合法、非法参数的错误路径）。
-- 需要真实 FlexSim 的端到端用例**不要**写进 `test-mcp-protocol.cjs`（它必须能在无 FlexSim 环境跑通）。放 `tests/integration/` 并让它优雅跳过。
-- 提交前必跑：`node tests/test-mcp-protocol.cjs`（应全绿）。
+- 新增工具后，在 `tests/test-mcp-protocol.cjs`（协议/工具列表）或 `tests/test-model-tools.cjs`（模型文件/会话类离线行为）里补断言（至少覆盖：工具出现在 `tools/list`、schema 合法、非法参数的错误路径）。
+- 需要真实 FlexSim 的端到端用例**不要**写进这两个离线测试（它们必须能在无 FlexSim 环境跑通）。放 `tests/integration/` 并让它优雅跳过。
+- 提交前必跑：`npm test`（协议 + 模型工具测试应全部通过）与 `npm run check`。
 
 ## handler 相关的硬约束（改代码前必读）
 

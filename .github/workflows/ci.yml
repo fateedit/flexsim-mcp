@@ -15,11 +15,8 @@ jobs:
         with:
           node-version: 20
 
-      - name: Syntax check
-        run: node --check server/mcp-server.cjs
+      - name: Syntax and registry check
+        run: npm run check
 
-      - name: Validate registry
-        run: node -e "const r=require('./server/registry.json'); if(!Array.isArray(r.tools)||!r.tools.length) process.exit(1); console.log('registry ok:', r.tools.length, 'tools,', r.prompts.length, 'prompts')"
-
-      - name: Protocol test
-        run: node tests/test-mcp-protocol.cjs
+      - name: Offline tests
+        run: npm test

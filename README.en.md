@@ -11,7 +11,7 @@ AI Client  ←(stdio, JSON-RPC 2.0)→  mcp-server.cjs  ←(HTTP)→  FlexSim We
 ## Features
 
 - **Pure stdio MCP server** — zero third-party dependencies, Node.js only
-- **25 built-in tools** — instance management, target locking, model tree browsing, node read/write, object create/connect/delete, run control, handler deployment
+- **38 built-in tools** — instance management, target locking, model tree browsing, node read/write, object create/connect/delete, run control, model create/save/archive, handler deployment and verification
 - **Plugin architecture** — `deploy_handler` hot-deploys new capabilities into a running model (copyhandler primitive)
 - **Ships with 4 self-growing handler nodes** (`template`, `copy_handler`, `set_code`, and `delete_object`) so the AI can create, modify, and remove capabilities dynamically
 
@@ -68,6 +68,9 @@ No `npm install` needed (zero dependencies). You can also run `npm i -g .` and s
 | `FLEXSIM_INSTANCE` | `1` | Instance number paired with `FLEXSIM_MODEL` |
 | `FLEXSIM_WS_DIR` | unset (required by `start_webserver`) | WebServer service dir (contains `index.js`) |
 | `FLEXSIM_NODE` | current node process | Node executable used by `start_webserver` |
+| `FLEXSIM_MODEL_DIR` | `D:/Common/flexsim/model` | Model directory used by `create_model` / `clone_model` / `save_model` / `delete_model` etc. |
+| `FLEXSIM_SEED` | `seed` | Base capability model name (`create_model` copies from it, `seed_status` checks it) |
+| `FLEXSIM_STATE_DIR` | `<model dir>/.platform` | Session index / archive directory |
 
 When multiple model instances are online, the server no longer picks the first one implicitly. Call `select_target` first, or set `FLEXSIM_MODEL=MyModel` and `FLEXSIM_INSTANCE=1` in the MCP client environment.
 
@@ -126,11 +129,14 @@ Then just tell the AI: *"Open model ai, create a Source named S1 and a Queue nam
 flexsim-mcp/
 ├── server/
 │   ├── mcp-server.cjs         # ★ MCP server (stdio) — single entry point
-│   └── registry.json          # ★ Tool registry: tool defs / guide / prompts / deploy templates
+│   ├── registry.json          # ★ Tool registry: tool defs / guide / prompts / deploy templates
+│   ├── model-store.js         # Model file layer: dir resolution, name validation, archive
+│   └── session-store.js       # Session layer: session index, notes, operation log
 ├── handlers/
 │   └── queryhandlers.t        # ★ 4 self-growing handler nodes (import into FlexSim model)
 ├── tests/
-│   └── test-mcp-protocol.cjs  # End-to-end stdio protocol test (no FlexSim needed)
+│   ├── test-mcp-protocol.cjs  # End-to-end stdio protocol test (no FlexSim needed)
+│   └── test-model-tools.cjs   # Offline tests for model-file / session / verify tools
 ├── docs/
 │   └── HANDLERS.md            # Handler deep dive, execution model, FlexScript findings
 ├── AGENTS.md                  # Repository guide for AI coding agents
@@ -196,16 +202,16 @@ The response carries `capabilities` (tools / prompts), `serverInfo`, and **`inst
 ## Tests
 
 ```bash
-# End-to-end protocol test (spawns a real stdio client; no FlexSim required)
-node tests/test-mcp-protocol.cjs
+# All offline tests (21 protocol checks + 34 model-tool checks = 55 total; no FlexSim required)
+npm test
 
-# Syntax self-check
-node --check server/mcp-server.cjs
+# Syntax and registry self-check
+npm run check
 ```
 
-`test-mcp-protocol.cjs` covers 10 groups: handshake and capability negotiation, `tools/list` completeness, `tools/call` success and failure paths, error codes (`-32601` / `-32602` / `isError`), `id` echo, `prompts`, and **stdout discipline** (asserts stdout carries JSON-RPC only while logs go to stderr).
+`test-mcp-protocol.cjs` covers 10 groups: handshake and capability negotiation, `tools/list` completeness, `tools/call` success and failure paths, error codes (`-32601` / `-32602` / `isError`), `id` echo, `prompts`, and **stdout discipline** (asserts stdout carries JSON-RPC only while logs go to stderr). `test-model-tools.cjs` covers 11 groups of model-file / session / `verify_handler` / `set_handler_code` cases offline (temp model dir + unreachable WebServer address; no FlexSim required).
 
-> ⚠️ This test needs `child_process.spawn` with pipes. **A restricted sandbox will report `spawn EPERM` — that is not a test failure.**
+> ⚠️ These tests need `child_process.spawn` with pipes. **A restricted sandbox will report `spawn EPERM` — that is not a test failure.**
 
 ## Troubleshooting
 

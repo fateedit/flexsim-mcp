@@ -129,11 +129,14 @@ Claude Desktop / Cursor 等其他客户端的 `mcpServers` 配置同理：
 flexsim-mcp/
 ├── server/
 │   ├── mcp-server.cjs         # ★ MCP 服务器（stdio）— 唯一运行入口
-│   └── registry.json          # ★ 工具注册表：工具定义 / guide / prompts / 部署模板
+│   ├── registry.json          # ★ 工具注册表：工具定义 / guide / prompts / 部署模板
+│   ├── model-store.js         # 模型文件层：目录解析、名称校验、归档
+│   └── session-store.js       # 会话层：会话索引、备注、操作留痕
 ├── handlers/
 │   └── queryhandlers.t        # ★ 4 个自增 handler 节点文件（FlexSim 模型导入用）
 ├── tests/
-│   └── test-mcp-protocol.cjs  # 端到端 stdio 协议测试（不需要 FlexSim）
+│   ├── test-mcp-protocol.cjs  # 端到端 stdio 协议测试（不需要 FlexSim）
+│   └── test-model-tools.cjs   # 模型文件/会话/验证工具的离线测试（不需要 FlexSim）
 ├── docs/
 │   └── HANDLERS.md            # handler 详解、执行模型、FlexScript 函数存在性
 ├── AGENTS.md                  # 给 AI 编码助手的仓库指南
@@ -199,16 +202,16 @@ flexsim-mcp/
 ## 测试
 
 ```bash
-# 协议端到端测试（起真实 stdio 客户端，不需要 FlexSim）
-node tests/test-mcp-protocol.cjs
+# 全部离线测试（协议测试 21 项 + 模型工具测试 34 项，共 55 项；不需要 FlexSim）
+npm test
 
-# 语法自检
-node --check server/mcp-server.cjs
+# 语法与注册表自检
+npm run check
 ```
 
-`test-mcp-protocol.cjs` 覆盖 10 组断言：握手与能力协商、`tools/list` 完整性、`tools/call` 成功与失败路径、错误码（`-32601`/`-32602`/`isError`）、`id` 回填、`prompts`、以及 **stdout 纪律**（确认 stdout 只有 JSON-RPC、日志全走 stderr）。
+`test-mcp-protocol.cjs` 覆盖 10 组断言：握手与能力协商、`tools/list` 完整性、`tools/call` 成功与失败路径、错误码（`-32601`/`-32602`/`isError`）、`id` 回填、`prompts`、以及 **stdout 纪律**（确认 stdout 只有 JSON-RPC、日志全走 stderr）。`test-model-tools.cjs` 覆盖模型文件 / 会话 / `verify_handler` / `set_handler_code` 等 11 组离线用例（用临时模型目录与不可达 WebServer 地址，不需要 FlexSim）。
 
-> ⚠️ 这个测试要 `child_process.spawn` + 管道。**受限沙箱会报 `spawn EPERM`，那不是测试失败。**
+> ⚠️ 这些测试要 `child_process.spawn` + 管道。**受限沙箱会报 `spawn EPERM`，那不是测试失败。**
 
 ## 故障排查
 

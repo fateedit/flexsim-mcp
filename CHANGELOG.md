@@ -2,6 +2,19 @@
 
 本项目的重要变更记录。日期格式 `YYYY-MM-DD`。
 
+## 1.1.0 — 2026-12-25
+
+### 新增
+
+- **补齐 13 个工具（25 → 38）**：模型文件与会话（`seed_status` / `create_model` / `clone_model` / `save_model` / `delete_model` / `extract_seed` / `reveal_model` / `list_sessions` / `model_meta` / `model_log` / `terminate_instance`）与插件验证/改码（`verify_handler` / `set_handler_code`）
+- 新增 `server/model-store.js`（模型目录解析、名称校验、归档）与 `server/session-store.js`（会话索引、备注、留痕），仍为零第三方依赖
+- 新增环境变量：`FLEXSIM_MODEL_DIR`（模型目录，默认 `D:/Common/flexsim/model`）、`FLEXSIM_SEED`（能力基座模型名，默认 `seed`）、`FLEXSIM_STATE_DIR`（会话索引与归档目录，默认 `<模型目录>/.platform`）
+- 新增离线测试 `tests/test-model-tools.cjs`；`npm test` 现在同时跑协议测试（21 项）与模型工具测试（34 项），共 55 项
+
+### 修复
+
+- **`set_loc` 改为按名字写 `spatial/spatialx|y|z`**：货架的 `spatial/1..3` 是尺寸（宽/深/高）而非坐标，旧实现会把位置当尺寸写入，货架深度被改成 0/负值后拒收货、上游积压
+
 ## 1.0.2 — 2026-10-24
 
 ### 变更
