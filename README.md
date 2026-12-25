@@ -11,7 +11,7 @@ AI 客户端  ←(stdio, JSON-RPC 2.0)→  mcp-server.cjs  ←(HTTP)→  FlexSim
 ## 特性
 
 - **纯 stdio MCP 服务器**，零第三方依赖（仅需 Node.js）
-- **25 个内置工具**：实例管理、目标锁定、模型树浏览、节点读写、创建 / 连接 / 删除对象、运行控制、部署自定义 handler 等
+- **38 个内置工具**：实例管理、目标锁定、模型树浏览、节点读写、创建 / 连接 / 删除对象、运行控制、模型新建 / 保存 / 归档、部署与验证自定义 handler 等
 - **插件架构**：`deploy_handler` 可给运行中的模型热部署任意新功能（copyhandler 增殖原语）
 - **自带 4 个自增 handler 节点**（`template`、`copy_handler`、`set_code`、`delete_object`），可由 AI 动态创建、修改和删除新能力
 
@@ -68,6 +68,9 @@ node server/mcp-server.cjs
 | `FLEXSIM_INSTANCE` | `1` | 与 `FLEXSIM_MODEL` 配套的实例号 |
 | `FLEXSIM_WS_DIR` | 未设置（`start_webserver` 必填） | WebServer 服务目录（内含 `index.js`） |
 | `FLEXSIM_NODE` | 当前 node 进程 | `start_webserver` 使用的 node 可执行文件 |
+| `FLEXSIM_MODEL_DIR` | `D:/Common/flexsim/model` | 模型目录（`create_model` / `clone_model` / `save_model` / `delete_model` 等模型文件工具使用） |
+| `FLEXSIM_SEED` | `seed` | 能力基座模型名（`create_model` 默认从它复制，`seed_status` 体检它） |
+| `FLEXSIM_STATE_DIR` | `<模型目录>/.platform` | 会话索引 / 归档目录（备注、留痕、归档模型） |
 
 多个模型实例同时在线时，服务器不会再隐式选择第一个实例。请先调用 `select_target`，或在 MCP 客户端环境变量中设置 `FLEXSIM_MODEL=MyModel`、`FLEXSIM_INSTANCE=1`。
 
@@ -103,16 +106,18 @@ Claude Desktop / Cursor 等其他客户端的 `mcpServers` 配置同理：
 
 然后你就可以对 AI 说：“打开 ai 模型，创建一个 Source 叫 S1，一个 Queue 叫 Q1，把 S1 连到 Q1，跑 10 秒，告诉我 Q1 释放了多少个。”
 
-## MCP 工具一览（25 个）
+## MCP 工具一览（38 个）
 
 | 分类 | 工具 |
 |---|---|
 | 环境 | `webserver_status` `start_webserver` `get_guide` |
-| 实例 / 模型 | `list_instances` `get_target` `select_target` `list_models` `open_model` `list_handlers` |
+| 实例 / 模型 | `list_instances` `get_target` `select_target` `list_models` `open_model` `list_handlers` `terminate_instance` |
+| 模型文件 | `seed_status` `create_model` `clone_model` `save_model` `delete_model` `extract_seed` `reveal_model` |
+| 模型会话 | `list_sessions` `model_meta` `model_log` |
 | 树与节点 | `list_tree` `get_node` `write_node` `add_node` `rename_node` |
 | 对象操作 | `create_object` `connect_objects` `delete_object` `set_loc` |
 | 运行控制 | `control`（run/stop/reset） `set_run_speed` `set_stop_time` `set_datetime` `get_run_state` |
-| 插件 | `deploy_handler` `call_handler` |
+| 插件 | `deploy_handler` `call_handler` `verify_handler` `set_handler_code` |
 
 ## 文档
 

@@ -9,9 +9,12 @@
  * 注意：MCP stdio 协议下 stdout 只能输出 JSON-RPC 响应，日志一律走 stderr。
  */
 const fs = require('fs')
+const fsp = fs.promises
 const path = require('path')
 const readline = require('readline')
 const { spawn } = require('child_process')
+const { ModelStore, SEED_REQUIRED_HANDLERS } = require('./model-store.js')
+const { SessionStore } = require('./session-store.js')
 
 const REGISTRY_PATH = process.env.FSW_REGISTRY || path.join(__dirname, 'registry.json')
 const BASE = process.env.FLEXSIM_WS_BASE || 'http://localhost/webserver.dll'
@@ -38,6 +41,19 @@ let selectedTarget = process.env.FLEXSIM_MODEL
 const WS_DIR = process.env.FLEXSIM_WS_DIR || ''
 const NODE_EXE = process.env.FLEXSIM_NODE || process.execPath
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// 模型文件层 / 会话存储（惰性构造；只在用到新建/保存/会话类工具时才解析目录）
+let _store = null
+let _sessions = null
+function getStore() {
+  if (!_store) _store = new ModelStore({ seedName: process.env.FLEXSIM_SEED || 'seed' })
+  return _store
+}
+function getSessions() {
+  if (!_sessions) _sessions = new SessionStore({ modelStore: getStore() })
+  return _sessions
+}
+const jsonOut = (obj) => JSON.stringify(obj, null, 2)
 
 /** 检测 WebServer 是否在线 */
 async function checkWebserver() {
@@ -127,6 +143,15 @@ function xmlAll(xml, tag) {
   return out
 }
 
+/** 把 XML 里的业务标签抽成对象（status/reason/before/after/...），内容允许含字面量尖括号 */
+function extractTags(text) {
+  const out = {}
+  const re = /<([a-zA-Z_][\w]*?)>([\s\S]*?)<\/\1>/g
+  let m
+  while ((m = re.exec(String(text || '')))) out[m[1]] = m[2]
+  return out
+}
+
 async function onlineInstances() {
   const r = await get(append(BASE, { instancelist: '' }), 8000)
   const models = xmlAll(r.text, 'modelname')
@@ -135,6 +160,18 @@ async function onlineInstances() {
     modelName,
     instanceNum: Number(nums[i]) || 1
   }))
+}
+
+/** 实例列表（模型层字段名 modelname/instancenum，供 session-store 合并） */
+async function listInstancesRaw() {
+  const r = await get(append(BASE, { instancelist: '' }), 8000)
+  if (!r.ok) return { ok: false, instances: [], status: r.status }
+  const models = xmlAll(r.text, 'modelname')
+  const nums = xmlAll(r.text, 'instancenum')
+  return {
+    ok: true,
+    instances: models.map((m, i) => ({ modelname: m, instancenum: Number(nums[i]) || 1 }))
+  }
 }
 
 async function validateTarget(target) {
@@ -205,11 +242,227 @@ async function writeNode(cfg, path, value) {
   return summarizeXml(res.text)
 }
 
+/**
+ * 与平台控制面同款的请求分类：把「200+404 错误页」「空 body」都判为失败。
+ * 新工具（verify / save / extract_seed / 实例管理）用它，旧工具继续走 get() 保持行为不变。
+ */
+async function requestRaw(url, timeout = TIMEOUT) {
+  const c = new AbortController()
+  const t = setTimeout(() => c.abort(), timeout)
+  try {
+    const res = await fetch(url, { signal: c.signal })
+    const text = await res.text()
+    if (/^\s*HTTP\/1\.[01]\s+\d{3}/i.test(text)) {
+      return { ok: false, status: res.status, text, error: 'http_error_body', detail: text.slice(0, 300) }
+    }
+    if (!res.ok) {
+      return { ok: false, status: res.status, text, error: 'http_' + res.status, detail: text.slice(0, 300) }
+    }
+    if (!text || !text.trim()) {
+      return { ok: false, status: 200, text: '', error: 'empty_body', detail: 'HTTP 200 + 空 body —— 编译失败 / handler 不存在 / 实例不可用' }
+    }
+    return { ok: true, status: res.status, text }
+  } catch (e) {
+    return { ok: false, status: 0, text: '', error: e && e.name === 'AbortError' ? 'timeout' : 'network', detail: String((e && e.message) || e) }
+  } finally {
+    clearTimeout(t)
+  }
+}
+
+async function createInstanceRaw(model) {
+  const r = await requestRaw(append(BASE, { createinstance: model }), 180000)
+  if (!r.ok) return { ok: false, error: r.error, detail: r.detail }
+  const status = xmlTag(r.text, 'status')
+  const instancenum = Number(xmlTag(r.text, 'instancenum') || 0)
+  return {
+    ok: status === 'success' && instancenum > 0,
+    status, instancenum,
+    reason: xmlTag(r.text, 'reason') || null,
+  }
+}
+
+async function terminateInstanceRaw(model, instancenum) {
+  const r = await requestRaw(append(BASE, { terminateinstance: model, instancenum }))
+  if (!r.ok) return { ok: false, error: r.error, detail: r.detail }
+  return { ok: xmlTag(r.text, 'status') === 'success', status: xmlTag(r.text, 'status'), reason: xmlTag(r.text, 'reason') || null }
+}
+
+async function treeLayerRaw(cfg, treePath) {
+  const r = await requestRaw(append(cmdRoot(cfg), { treelayer: '' }, [], { path: treePath || 'MODEL:' }))
+  if (!r.ok) return { ok: false, error: r.error, detail: r.detail, subnodes: [] }
+  let json = null
+  try { json = JSON.parse(r.text) } catch (e) {}
+  const subnodes = json && json.subnodes ? json.subnodes.map((x) => ({ name: x.name, data: x.data, type: x.type })) : []
+  return { ok: true, subnodes }
+}
+
+async function deleteObjectRaw(cfg, name) {
+  const r = await requestRaw(append(cmdRoot(cfg), { delete_object: '', value: String(name || '') }))
+  if (!r.ok) return { ok: false, error: r.error, detail: r.detail }
+  return { ok: xmlTag(r.text, 'status') === 'success', status: xmlTag(r.text, 'status'), reason: xmlTag(r.text, 'reason') || null }
+}
+
+async function callHandlerRaw(cfg, handler, args, timeout = TIMEOUT) {
+  const params = {}
+  for (const k of ['value', 'action', 'name', 'msg', 'code', 'cmdid', 'key', 'to']) {
+    if (args && args[k] !== undefined && args[k] !== null) params[k] = String(args[k])
+  }
+  const r = await requestRaw(append(cmdRoot(cfg), params, [], { [handler]: '' }), timeout)
+  if (!r.ok) return { ok: false, error: r.error, detail: r.detail, handler }
+  return {
+    ok: true, handler, text: r.text,
+    status: xmlTag(r.text, 'status') || '',
+    reason: xmlTag(r.text, 'reason') || null,
+  }
+}
+
+async function waitForHandlerSystem(cfg, timeoutMs) {
+  const t0 = Date.now()
+  let last = null
+  while (Date.now() - t0 < timeoutMs) {
+    const r = await treeLayerRaw(cfg, 'Tools/serverinterface/queryhandlers')
+    last = r
+    if (r.ok) {
+      const hs = r.subnodes.map((x) => x.name).filter(Boolean)
+      if (hs.length) return { ok: true, handlers: hs, waited_ms: Date.now() - t0 }
+    }
+    await sleep(1500)
+  }
+  return { ok: false, handlers: [], waited_ms: Date.now() - t0, detail: (last && (last.detail || last.error)) || '等待 handler 体系超时' }
+}
+
+/** 核对 save_model 是否真的落盘：轮询文件大小/修改时间（保存是异步的） */
+async function waitForSaveLanded(file, before) {
+  const statOf = () => fsp.stat(file).catch(() => null)
+  const t0 = Date.now()
+  for (let i = 0; i < 20; i++) {
+    await sleep(800)
+    const after = await statOf()
+    if (!after) continue
+    if (!before || after.mtimeMs !== before.mtimeMs || after.size !== before.size) {
+      return { landed: true, after, saved_ms: Date.now() - t0 }
+    }
+  }
+  return { landed: false, after: null, saved_ms: Date.now() - t0 }
+}
+
+/**
+ * 从任意带 handler 体系的模型提炼能力基座：
+ * 复制 → 开实例 → 等 handler 就绪 → 清业务对象 → 只留标准能力 → 复核 → 保存并核对落盘。
+ * 任何一步失败都删掉半成品并关实例 —— 一个装不了能力的 seed.fsm 比没有更糟。
+ */
+async function extractSeed(args) {
+  const store = getStore()
+  const src = store.resolveName(args.from)
+  if (!src.ok) return { ok: false, error: 'bad_source', reason: src.reason, detail: src.detail }
+  const dst = store.resolveName(args.to || store.seedName)
+  if (!dst.ok) return { ok: false, error: 'bad_name', reason: dst.reason, detail: dst.detail }
+  if (src.name.toLowerCase() === dst.name.toLowerCase()) {
+    return { ok: false, error: 'same_name', detail: '来源与基座不能同名 —— 提炼会清空业务对象，不该就地破坏源模型' }
+  }
+
+  // 白名单含 save_model：它不参与自举，但基座缺了它就永远存不回去
+  const keep = new Set([].concat(SEED_REQUIRED_HANDLERS, (args.keep || []).map(String)))
+  const SYSTEM_OBJECTS = new Set(['Tools', 'FlexsimModelFloor', 'DefaultNavigator', 'DefaultNetworkNavigator'])
+  const statOf = (p) => fsp.stat(p).catch(() => null)
+
+  const cp = await store.clone(src.name, dst.name, { overwrite: !!args.overwrite })
+  if (!cp.ok) return Object.assign({ ok: false }, cp)
+
+  let spawnedInst = 0
+  const abort = async (error, detail, extra) => {
+    if (spawnedInst) {
+      try { await terminateInstanceRaw(cp.to, spawnedInst) } catch (e) { /* 收尾失败不掩盖主错误 */ }
+    }
+    await store._safeUnlink(cp.path)
+    return Object.assign({ ok: false, error, detail, aborted: true }, extra || {})
+  }
+
+  const inst = await createInstanceRaw(cp.to)
+  if (!inst.ok) return await abort('instance_failed', inst.reason || inst.error || 'createinstance 失败')
+  const n = inst.instancenum || 1
+  spawnedInst = n
+  const cfg = { modelName: cp.to, instanceNum: n }
+
+  const ready = await waitForHandlerSystem(cfg, Number(args.timeout_ms) || 90000)
+  if (!ready.ok) {
+    return await abort('handler_system_missing',
+      `${cp.to} 实例已启动但读不到 handler 体系：${ready.detail}。来源模型本身可能就没有能力基座`,
+      { instancenum: n, waited_ms: ready.waited_ms })
+  }
+
+  const modelTree = await treeLayerRaw(cfg, 'MODEL:')
+  const objects = ((modelTree && modelTree.subnodes) || [])
+    .map((x) => x.name).filter((nm) => nm && !SYSTEM_OBJECTS.has(nm))
+
+  const removedObjects = []
+  for (const nm of objects) {
+    const r = await deleteObjectRaw(cfg, nm)
+    removedObjects.push(r && r.ok ? nm : '!' + nm)
+  }
+
+  const hTree = await treeLayerRaw(cfg, 'Tools/serverinterface/queryhandlers')
+  const extraNames = ((hTree && hTree.subnodes) || [])
+    .map((x) => x.name).filter((nm) => nm && !keep.has(nm))
+
+  // delete_object 只从模型根解析，handler 必须给完整路径
+  const removedHandlers = []
+  const HQ = 'Tools/serverinterface/queryhandlers/'
+  for (const nm of extraNames) {
+    const r = await deleteObjectRaw(cfg, HQ + nm)
+    removedHandlers.push(r && r.ok ? nm : '!' + nm)
+  }
+
+  // 删除是异步的（3~8 秒才在树上生效），复核前必须等
+  await sleep(6000)
+
+  const t2 = await treeLayerRaw(cfg, 'MODEL:')
+  const remainObjects = ((t2 && t2.subnodes) || [])
+    .map((x) => x.name).filter((nm) => nm && !SYSTEM_OBJECTS.has(nm))
+
+  const remainHandlers = await listHandlers(cfg)
+  const missingRequired = SEED_REQUIRED_HANDLERS.filter((h) => !remainHandlers.includes(h))
+  const stillExtra = remainHandlers.filter((h) => !keep.has(h))
+
+  if (remainObjects.length || missingRequired.length || stillExtra.length) {
+    return await abort('cleanup_incomplete',
+      `清理未达标：残留对象 [${remainObjects.join(',') || '无'}]；` +
+      `缺失必需 handler [${missingRequired.join(',') || '无'}]；` +
+      `多余 handler [${stillExtra.join(',') || '无'}]。已删掉半成品，未保存`,
+      { remain_objects: remainObjects, remain_handlers: remainHandlers, missing_required: missingRequired })
+  }
+
+  const before = await statOf(cp.path)
+  const save = await callHandlerRaw(cfg, 'save_model', { value: cp.to }, 30000)
+  const { landed, after } = await waitForSaveLanded(cp.path, before)
+  if (!save || save.ok === false || !landed) {
+    await store._safeUnlink(cp.path)
+    return {
+      ok: false, error: 'save_failed', aborted: true,
+      detail: '清理已通过，但保存校验失败（.fsm 的时间与大小没变化），已删掉半成品',
+      removed_objects: removedObjects, removed_handlers: removedHandlers,
+    }
+  }
+
+  return {
+    ok: true, seed: cp.to, from: cp.from, instancenum: n,
+    removed_objects: removedObjects, removed_handlers: removedHandlers,
+    kept_handlers: remainHandlers,
+    bytes: after ? after.size : cp.bytes,
+    waited_ms: ready.waited_ms,
+    note: `${cp.to}.fsm 已生成并保存；create_model 现在可以从它派生新模型`,
+  }
+}
+
 async function executeTool(name, args) {
   // 平台级工具不依赖目标实例（WebServer 挂掉时也能执行，用于自愈）
   const BASE_TOOLS = new Set([
     'get_guide', 'webserver_status', 'start_webserver',
-    'list_instances', 'list_models', 'open_model', 'get_target', 'select_target'
+    'list_instances', 'list_models', 'open_model', 'get_target', 'select_target',
+    // 模型文件层 / 会话（不依赖目标实例，只碰磁盘或显式参数）
+    'seed_status', 'create_model', 'clone_model', 'list_sessions', 'model_meta',
+    'model_log', 'reveal_model', 'delete_model', 'extract_seed', 'terminate_instance',
+    'save_model'
   ])
   const cfg = BASE_TOOLS.has(name) ? null : await resolveTarget(args)
   let out = ''
@@ -287,6 +540,198 @@ async function executeTool(name, args) {
       out = summarizeXml(r.text)
       break
     }
+    case 'seed_status': {
+      out = jsonOut(Object.assign({ ok: true }, await getStore().seedStatus()))
+      break
+    }
+    case 'create_model': {
+      const store = getStore()
+      const nm = store.resolveName(args.name)
+      if (!nm.ok) { out = jsonOut({ ok: false, error: 'bad_name', reason: nm.reason, detail: nm.detail }); break }
+      const base = String(args.base || store.seedName || 'seed').trim()
+      // 基座体检放在复制之前：基座不存在时直接给出"怎么造基座"
+      const seed = await store.seedStatus()
+      if (!seed.exists) {
+        out = jsonOut({
+          ok: false, error: 'seed_missing', seed,
+          detail: `基座 ${seed.seed}.fsm 不存在（目录 ${seed.dir}）。用 extract_seed 从任意带 handler 的模型产出，或把一个自带四个 bootstrap handler 的模型另存为 ${seed.seed}.fsm`,
+        })
+        break
+      }
+      const cp = await store.clone(base, nm.name)
+      if (!cp.ok) { out = jsonOut(Object.assign({ ok: false }, cp)); break }
+      const inst = await createInstanceRaw(cp.to)
+      out = jsonOut({
+        ok: !!inst.ok, model: cp.to, base: cp.from,
+        instancenum: inst.instancenum || null,
+        bytes: cp.bytes, copy_ms: cp.took_ms,
+        error: inst.ok ? null : 'instance_failed',
+        detail: inst.ok ? null : (inst.reason || inst.error || 'createinstance 失败'),
+        note: inst.ok ? '模型已复制并受理启动；加载需要时间，稍后用 list_instances 确认就绪' : null,
+      })
+      break
+    }
+    case 'clone_model': {
+      const store = getStore()
+      const dst = store.resolveName(args.to)
+      if (!dst.ok) { out = jsonOut({ ok: false, error: 'bad_name', reason: dst.reason, detail: dst.detail }); break }
+      // 覆盖一个正在运行的模型很危险：磁盘换了内存还是旧的，一保存会把旧模型写回去
+      if (args.overwrite) {
+        const online = await onlineInstances()
+        const running = online.some((x) => String(x.modelName).toLowerCase() === dst.name.toLowerCase())
+        if (running) {
+          out = jsonOut({ ok: false, error: 'target_running', detail: `「${dst.name}」还有实例在运行 —— 覆盖会让磁盘与内存不一致，先终止实例再覆盖` })
+          break
+        }
+      }
+      const cp = await store.clone(args.from, dst.name, { overwrite: !!args.overwrite })
+      if (!cp.ok) { out = jsonOut(Object.assign({ ok: false }, cp)); break }
+      if (args.open === false) {
+        out = jsonOut({ ok: true, model: cp.to, from: cp.from, bytes: cp.bytes, copy_ms: cp.took_ms, instancenum: null, note: '已复制，未启动实例（open=false）' })
+        break
+      }
+      const inst = await createInstanceRaw(cp.to)
+      out = jsonOut({
+        ok: !!inst.ok, model: cp.to, from: cp.from,
+        instancenum: inst.instancenum || null,
+        bytes: cp.bytes, copy_ms: cp.took_ms,
+        error: inst.ok ? null : 'instance_failed',
+        detail: inst.ok ? null : (inst.reason || inst.error || 'createinstance 失败'),
+        note: inst.ok ? '副本已生成并受理启动；副本内容为源模型最后一次保存时的磁盘状态' : null,
+      })
+      break
+    }
+    case 'list_sessions': {
+      const li = await listInstancesRaw()
+      const r = await getSessions().list({ instances: li.ok ? li.instances : [], chatLimit: args.chat_limit })
+      out = jsonOut(Object.assign({}, r, {
+        ws_online: li.ok,
+        ws_error: li.ok ? null : `HTTP ${li.status}`,
+      }))
+      break
+    }
+    case 'model_meta': {
+      const sessions = getSessions()
+      const patch = {}
+      if (typeof args.note === 'string') patch.note = args.note
+      if (typeof args.pinned === 'boolean') patch.pinned = args.pinned
+      if (args.touch) patch.touch = true
+      if (typeof args.dirty === 'boolean') {
+        const d = await sessions.setDirty(args.model, args.dirty)
+        if (!d.ok) { out = jsonOut(d); break }
+      }
+      out = jsonOut(Object.keys(patch).length ? await sessions.patchMeta(args.model, patch) : await sessions.get(args.model))
+      break
+    }
+    case 'model_log': {
+      out = jsonOut(await getSessions().appendChat(args.model, args.msgs))
+      break
+    }
+    case 'reveal_model': {
+      const store = getStore()
+      const nm = store.resolveName(args.model)
+      if (!nm.ok) { out = jsonOut({ ok: false, error: 'bad_name', reason: nm.reason, detail: nm.detail }); break }
+      const file = store.pathOf(nm.name)
+      const st = await fsp.stat(file).catch(() => null)
+      if (!st) { out = jsonOut({ ok: false, error: 'not_found', detail: `找不到 ${nm.name}.fsm（目录 ${store.modelDir}）` }); break }
+      const { execFile } = require('child_process')
+      if (process.platform === 'win32') execFile('explorer.exe', ['/select,' + file], () => {})
+      else if (process.platform === 'darwin') execFile('open', ['-R', file], () => {})
+      else execFile('xdg-open', [path.dirname(file)], () => {})
+      out = jsonOut({ ok: true, model: nm.name, file })
+      break
+    }
+    case 'save_model': {
+      let model = String(args.model || '').trim()
+      let n = Number(args.instance) || 0
+      if (!model) {
+        const t = await resolveTarget(args)
+        model = t.modelName
+        if (!n) n = t.instanceNum
+      }
+      if (!n) n = 1
+      const store = getStore()
+      const file = store.pathOf(model)
+      const statOf = () => fsp.stat(file).catch(() => null)
+
+      // 先看有没有在线实例：没有实例时 WebServer 只会回 404，直说"没在线实例"更有用
+      const li = await listInstancesRaw()
+      const live = li.instances
+        .filter((x) => String(x.modelname).toLowerCase() === model.toLowerCase())
+        .map((x) => Number(x.instancenum))
+      if (!live.length) {
+        out = jsonOut({
+          ok: false, error: 'not_running', model, instancenum: n,
+          detail: `「${model}」没有在线实例，没有可保存的内容 —— 先启动实例再保存`,
+          hint: '保存是把内存里的模型写回 .fsm；实例关掉后内存里的改动已经没了',
+        })
+        break
+      }
+      if (!live.includes(n)) {
+        out = jsonOut({ ok: false, error: 'bad_instance', model, instancenum: n, instances: live, detail: `实例 #${n} 不在线（当前在线：#${live.join(', #')}）` })
+        break
+      }
+
+      const before = await statOf()
+      const r = await callHandlerRaw({ modelName: model, instanceNum: n }, 'save_model', { value: model }, 30000)
+      if (!r.ok) {
+        out = jsonOut({
+          ok: false, error: r.error || 'save_failed', model, instancenum: n,
+          detail: r.detail || '调用 save_model 失败',
+          hint: '实例不在线，或这个模型没装 save_model handler（基座缺能力时就是这样）',
+        })
+        break
+      }
+      const { landed, after, saved_ms } = await waitForSaveLanded(file, before)
+      if (!landed) {
+        out = jsonOut({
+          ok: false, error: 'save_not_landed', model, instancenum: n,
+          detail: `${file} 的大小与修改时间在 ${Math.round(saved_ms / 1000)} 秒内没有变化 —— 命令发出了但内容可能仍在内存里`,
+          bytes: before ? before.size : 0,
+        })
+        break
+      }
+      out = jsonOut({
+        ok: true, model, instancenum: n,
+        bytes: after.size, bytes_before: before ? before.size : 0,
+        mtime: after.mtimeMs, saved_ms, status: r.status || 'success', file,
+        note: '已写回磁盘并核对过文件变化',
+      })
+      break
+    }
+    case 'delete_model': {
+      const store = getStore()
+      const sessions = getSessions()
+      const nm = store.resolveName(args.model)
+      if (!nm.ok) { out = jsonOut({ ok: false, error: 'bad_name', reason: nm.reason, detail: nm.detail }); break }
+      const li = await listInstancesRaw()
+      const running = li.instances
+        .filter((x) => String(x.modelname).toLowerCase() === nm.name.toLowerCase())
+        .map((x) => Number(x.instancenum))
+      if (running.length) {
+        out = jsonOut({ ok: false, error: 'target_running', detail: `「${nm.name}」还有实例在跑（#${running.join(', #')}）—— 先关闭实例再归档或删除`, instances: running })
+        break
+      }
+      if (args.purge) {
+        const r = await sessions.purge(nm.name)
+        out = jsonOut(Object.assign({ mode: 'purge' }, r, r.ok ? { note: `${nm.name}.fsm 已永久删除` } : {}))
+      } else {
+        const r = await sessions.archive(nm.name)
+        out = jsonOut(Object.assign({ mode: 'archive' }, r, r.ok ? { note: `已归档到 ${r.archive_path}，需要时可以手工移回模型目录` } : {}))
+      }
+      break
+    }
+    case 'extract_seed': {
+      out = jsonOut(await extractSeed(args))
+      break
+    }
+    case 'terminate_instance': {
+      const model = String(args.model || '').trim()
+      if (!model) { out = jsonOut({ ok: false, error: 'bad_args', detail: '必须指定 model' }); break }
+      const n = Number(args.instance) || 1
+      out = jsonOut(Object.assign({ model, instancenum: n }, await terminateInstanceRaw(model, n)))
+      break
+    }
     case 'list_handlers': {
       const r = await get(append(cmdRoot(cfg), { treelayer: '' }, [], { path: 'Tools/serverinterface/queryhandlers' }))
       if (!r.ok) {
@@ -338,8 +783,26 @@ async function executeTool(name, args) {
     }
     case 'connect_objects': {
       const key = args.key === 'S' ? 'S' : 'A'
-      const r = await get(append(cmdRoot(cfg), { connect_objects: '', value: String(args.from || ''), to: String(args.to || ''), key }))
-      out = summarizeXml(r.text)
+      const r = await requestRaw(append(cmdRoot(cfg), { connect_objects: '', value: String(args.from || ''), to: String(args.to || ''), key }))
+      if (!r.ok) {
+        out = jsonOut({ ok: false, error: r.error, detail: r.detail, handler: 'connect_objects' })
+        break
+      }
+      const tags = extractTags(r.text)
+      const status = tags.status || ''
+      const before = Number(tags.before)
+      const after = Number(tags.after)
+      out = jsonOut({
+        ok: status === 'success',
+        status,
+        from: tags.from || String(args.from || ''),
+        to: tags.to || String(args.to || ''),
+        key,
+        applied: Number.isFinite(before) && Number.isFinite(after) ? after > before : null,
+        connections: { before: Number.isFinite(before) ? before : null, after: Number.isFinite(after) ? after : null },
+        reason: tags.reason || null,
+        tags,
+      })
       break
     }
     case 'delete_object': {
@@ -402,6 +865,54 @@ async function executeTool(name, args) {
       out = summarizeXml(r.text)
       break
     }
+    case 'verify_handler': {
+      const name = String(args.name || '')
+      const tree = await treeLayerRaw(cfg, 'Tools/serverinterface/queryhandlers')
+      if (!tree.ok) {
+        out = jsonOut({ ok: false, verdict: 'instance_unavailable', handler: name, detail: tree.detail || tree.error })
+        break
+      }
+      const hs = tree.subnodes.map((x) => x.name).filter(Boolean)
+      if (!hs.includes(name)) {
+        out = jsonOut({ ok: false, verdict: 'missing', handler: name, detail: 'list_handlers 里没有这个节点 —— 根本没部署上', handlers: hs })
+        break
+      }
+      // 能列到，再真调一次确认能编译执行
+      const probe = args.value != null ? { value: args.value } : {}
+      const call = await callHandlerRaw(cfg, name, probe)
+      if (call.ok) {
+        out = jsonOut({ ok: true, verdict: 'ok', handler: name, detail: '编译通过，可正常调用', response: call.text, status: call.status })
+        break
+      }
+      // 编译失败有两种静默形态：空 body，和 200 包着的 404 错误页
+      if (call.error === 'empty_body' || call.error === 'http_error_body') {
+        out = jsonOut({
+          ok: false, verdict: 'compile_failed', handler: name,
+          detail: call.error === 'empty_body'
+            ? 'HTTP 200 + 空 body —— 编译失败（静默，不报错）'
+            : 'HTTP 200 + 正文是 404 错误页 —— 编译失败（静默，不报错）',
+          hint: '检查 FlexScript 是否违反硬规则（参数无关 / applicationcommand / GET/ 前缀）',
+        })
+        break
+      }
+      out = jsonOut({ ok: false, verdict: 'call_failed', handler: name, error: call.error, detail: call.detail })
+      break
+    }
+    case 'set_handler_code': {
+      const name = String(args.name || '')
+      const r = await callHandlerRaw(cfg, 'set_code', { value: name, action: String(args.code || '') })
+      if (!r.ok) {
+        out = jsonOut({ ok: false, error: r.error, detail: r.detail, handler: name })
+        break
+      }
+      const ok = r.status === 'success'
+      out = jsonOut({
+        ok, status: r.status, reason: r.reason, handler: name,
+        note: '源码已写入并重编译；需再次验证',
+        next: ok ? `必须再调 verify_handler(name="${name}")` : null,
+      })
+      break
+    }
     case 'call_handler': {
       const handler = String(args.handler || '')
       const params = {}
@@ -409,12 +920,14 @@ async function executeTool(name, args) {
       if (args.action !== undefined) params.action = String(args.action)
       if (args.name !== undefined) params.name = String(args.name)
       if (args.msg !== undefined) params.msg = String(args.msg)
-      const r = await get(append(cmdRoot(cfg), params, [], { [handler]: '' }))
+      const r = await requestRaw(append(cmdRoot(cfg), params, [], { [handler]: '' }))
       if (!r.ok) {
         out =
-          r.status === 404
-            ? '<error>handler 未部署或实例不可用（HTTP 404）——先 list_handlers 确认，或用 deploy_handler 部署</error>'
-            : `<error>HTTP ${r.status}</error>`
+          r.error === 'empty_body' || r.error === 'http_error_body'
+            ? '<error>handler 编译失败或未部署（HTTP 200 空 body）—— 先 list_handlers / verify_handler</error>'
+            : r.status === 404
+              ? '<error>handler 未部署或实例不可用（HTTP 404）——先 list_handlers 确认，或用 deploy_handler 部署</error>'
+              : `<error>HTTP ${r.status}</error>`
         break
       }
       out = r.text
@@ -424,7 +937,7 @@ async function executeTool(name, args) {
       // 未知工具：抛错 → tools/call 返回 isError:true（MCP 规范：工具失败走 result.isError）
       throw new Error('未知工具 ' + name)
   }
-  if (out.length > 8000) out = out.slice(0, 8000) + '…(截断)'
+  if (out.length > 60000) out = out.slice(0, 60000) + '…(截断)'
   return out
 }
 

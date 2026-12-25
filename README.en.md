@@ -103,16 +103,18 @@ For Claude Desktop / Cursor (`mcpServers`):
 
 Then just tell the AI: *"Open model ai, create a Source named S1 and a Queue named Q1, connect S1 to Q1, run for 10 seconds, and tell me how many items Q1 released."*
 
-## Tools (25)
+## Tools (38)
 
 | Category | Tools |
 |---|---|
 | Environment | `webserver_status` `start_webserver` `get_guide` |
-| Instance / Model | `list_instances` `get_target` `select_target` `list_models` `open_model` `list_handlers` |
+| Instance / Model | `list_instances` `get_target` `select_target` `list_models` `open_model` `list_handlers` `terminate_instance` |
+| Model files | `seed_status` `create_model` `clone_model` `save_model` `delete_model` `extract_seed` `reveal_model` |
+| Sessions | `list_sessions` `model_meta` `model_log` |
 | Tree & Node | `list_tree` `get_node` `write_node` `add_node` `rename_node` |
 | Object ops | `create_object` `connect_objects` `delete_object` `set_loc` |
 | Run control | `control` (run/stop/reset) `set_run_speed` `set_stop_time` `set_datetime` `get_run_state` |
-| Plugin | `deploy_handler` `call_handler` |
+| Plugin | `deploy_handler` `call_handler` `verify_handler` `set_handler_code` |
 
 ## Documentation
 

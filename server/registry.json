@@ -1,7 +1,7 @@
 {
   "version": 1,
   "system_hint": "操作模型前必须调用 get_target；未选择或目标不正确时调用 select_target。多个实例在线时绝不默认选择第一个实例。",
-  "guide": "FlexSim 远程建模操作指南（AI 必读）\n====================\n你通过 MCP 工具远程操控 FlexSim 模型。动手前先通读本指南，按【标准建模流程】顺序执行。\n\n【第一步：确认环境】\n1. webserver_status：WebServer 不在线（无响应）→ start_webserver 启动；失败提示用户检查安装目录或管理员权限。\n2. list_instances 看在线实例、list_models 看可运行模型；目标不在线用 open_model 打开（模型加载慢，稍后 list_instances 确认）。\n\n【标准建模流程（照此顺序执行，勿跳步）】\n1. 确认目标模型实例在线。\n2. 探索：list_tree 看现有对象（根层用 MODEL:）；list_handlers 看已部署 handler。\n3. 创建对象：create_object(类型, 名字)。类型用库类名；Sink 必须写 fixedresources/Sink（写 Sink 会创建成 ProcessFlow 活动，是错误对象）。\n4. 【必做】摆位置：新对象默认堆叠在原点 (0,0,0)，多个对象会完全重叠。每创建完一个对象立即 set_loc(对象, x, y, 0) 排布，不要等最后统一摆。例：产线对象按 x=0,5,10,15 一字排开。\n5. 连接：connect_objects(上游, 下游, key=A)（A=输出到输入的流向连接）。\n6. 运行：control(run)；想快速看到流动用 set_run_speed(10)。\n7. 验证：get_node 读对象 objectinfo（如 Queue 的 CurContent 是否 >0 或在变化）确认实体流动。\n8. 收尾：提醒用户在 FlexSim 界面 Ctrl+S 保存（远程操作只改内存，不保存会丢失）。\n\n【硬性规则（违反必出错）】\n1. 参数无关：调 handler 业务参数一律用通用名 value/action/name/msg，绝不依赖 handler 自身名字的参数。\n2. 删除是异步的（3~8 秒）：delete_object 后稍等再验证，立即 get_node 会误报残留。\n3. 路径大小写敏感；中文/空格自动编码；复合节点（数组）不能直接写，只能写叶子子节点。\n4. 修改时间类节点（set_datetime / set_stop_time）后需 control(reset) 才生效。\n5. 模型树根路径用 MODEL:（带冒号），空字符串会 404。\n6. handler 代码禁用 getmodeltime()（实测未定义）；取仿真时间用 getruntime 或读 Tools/ModelUnits/ModelDateTimes/currentTime/modelTime。\n7. 验证流动别用 Queue 的 nrreleased（该值会波动，不是累计值）；用 objectinfo（CurContent/MaxContent）或 stats 表判断。\n\n【搭建模型注意事项（从零建模，通用）】\n1. 坐标排布（必做）：对象默认堆叠在原点 (0,0,0)，任何多对象布局都必须用 set_loc 排布，不要等最后统一处理。产线类按 x=0,5,10,15 一字排开；环形/网格类按实际需求给坐标。\n2. 命名规范：对象名全局唯一；建议\"类别+编号\"（如 Obj1、Obj2、Q1~QN、控制点NNNN），便于批量管理与后续逻辑引用；避免重名、避免与 FlexSim 系统保留名冲突。\n3. 对象类型：Sink 必须写 fixedresources/Sink；拿不准的类型创建后用 get_node 验证类名。\n4. 连接方向：connect_objects(上游, 下游, key=A) 方向=输出→输入；方向反了实体不流动。连接后 get_node 读 connections 验证（上游有输出、下游有输入）。\n5. 参数配置：对象建完按需设置关键参数（写叶子节点）——Processor 的 variables/cycletime（加工时长）、Queue 的 maxcontent（容量）、Source 的 interarrivaltime（到达间隔）；时间类修改后 control(reset) 生效。\n6. 数据组织（进阶，便于维护）：复杂模型建议——对象集合用 Groups 分组、对象状态用 label 标签、业务数据放全局表/全局变量、复杂逻辑用 ProcessFlow 分块。真实大模型都遵循这些组织方式，AI 建模时照做会让模型更清晰、后续也好维护。\n7. 验证闭环：每步操作后回读验证（位置/连接/统计），不要批量操作完再统一查——出问题能立刻定位。\n8. PF 流程（ProcessFlow，逻辑层）：复杂模型的逻辑放在 Tools/ProcessFlow 的活动块里（常用块类型：自定义代码 CustomCode、判断 Decide、延迟 Delay、事件监听 WaitForEvent、List 操作、Sink 等），不要散落在各处；块命名要清晰（中文名也可以）。改逻辑 = list_tree 按块名定位到具体活动块，改其 codeNode/decision 的 FlexScript；代码保持简洁（复杂写法可能编译失败），禁用 getmodeltime()。注意触发机制：WaitForEvent 是事件驱动（如对象状态变化触发），与轮询不同——遇到\"代码改了却不执行\"先查触发条件。\n9. 标签（label）：对象级状态用 label 挂载（如 STATE、STATUS 这类状态标签），比塞进全局变量清晰、随对象走。读标签：get_node 对象名（含 labels 字段）；写标签：write_node 对象名>labels/标签名（叶子）。标签名避免与 FlexSim 系统保留标签冲突。\n\n【常用对象类型】\nSource / Queue / Processor / Sink(必须写 fixedresources/Sink) / Dispatcher / Rack / Conveyor / Combiner / Separator / MergeSort / Transporter / Robot / Operator / ProcessFlow\n\n【常见场景模板】\n- 基础产线（Source→Queue→Processor→Sink）：\n  1. create_object(Source,Source1) → create_object(Queue,Queue1) → create_object(Processor,Processor1) → create_object(fixedresources/Sink,Sink1)\n  2. set_loc(Source1,0,0,0) → set_loc(Queue1,5,0,0) → set_loc(Processor1,10,0,0) → set_loc(Sink1,15,0,0)\n  3. connect_objects(Source1,Queue1,A) → connect_objects(Queue1,Processor1,A) → connect_objects(Processor1,Sink1,A)\n  4. control(run) → get_node 读 Queue1 的 objectinfo，确认 CurContent 在增长（实体在流动）。\n  提示：Source 默认 exponential(0,10) 平均 10 秒生成一个，想看快速流动用 set_run_speed(10)。\n- 加自定义功能：deploy_handler(名字, 参数无关 FlexScript) → call_handler 验证。\n- 改参数：write_node(叶子路径, 新值) → control(reset) 生效。",
+  "guide": "FlexSim 远程建模操作指南（AI 必读）\n====================\n你通过 MCP 工具远程操控 FlexSim 模型。动手前先通读本指南，按【标准建模流程】顺序执行。\n\n【第一步：确认环境】\n1. webserver_status：WebServer 不在线（无响应）→ start_webserver 启动；失败提示用户检查安装目录或管理员权限。\n2. list_instances 看在线实例、list_models 看可运行模型；目标不在线用 open_model 打开（模型加载慢，稍后 list_instances 确认）。\n\n【标准建模流程（照此顺序执行，勿跳步）】\n1. 确认目标模型实例在线。\n2. 探索：list_tree 看现有对象（根层用 MODEL:）；list_handlers 看已部署 handler。\n3. 创建对象：create_object(类型, 名字)。类型用库类名；Sink 必须写 fixedresources/Sink（写 Sink 会创建成 ProcessFlow 活动，是错误对象）。\n4. 【必做】摆位置：新对象默认堆叠在原点 (0,0,0)，多个对象会完全重叠。每创建完一个对象立即 set_loc(对象, x, y, 0) 排布，不要等最后统一摆。例：产线对象按 x=0,5,10,15 一字排开。\n5. 连接：connect_objects(上游, 下游, key=A)（A=输出到输入的流向连接）。\n6. 运行：control(run)；想快速看到流动用 set_run_speed(10)。\n7. 验证：get_node 读对象 objectinfo（如 Queue 的 CurContent 是否 >0 或在变化）确认实体流动。\n8. 收尾：调用 save_model 写回磁盘并核对落盘（远程操作只改内存；save_model 失败时提醒用户在 FlexSim 界面 Ctrl+S）。\n【模型生命周期】新建用 create_model / clone_model（从 seed 复制）；收工用 save_model；不用了 terminate_instance / delete_model；会话与备注看 list_sessions / model_meta。\n【部署新能力】deploy_handler 或 set_handler_code 之后【必须】verify_handler（编译失败是静默的，HTTP 200 空 body）。\n\n【硬性规则（违反必出错）】\n1. 参数无关：调 handler 业务参数一律用通用名 value/action/name/msg，绝不依赖 handler 自身名字的参数。\n2. 删除是异步的（3~8 秒）：delete_object 后稍等再验证，立即 get_node 会误报残留。\n3. 路径大小写敏感；中文/空格自动编码；复合节点（数组）不能直接写，只能写叶子子节点。\n4. 修改时间类节点（set_datetime / set_stop_time）后需 control(reset) 才生效。\n5. 模型树根路径用 MODEL:（带冒号），空字符串会 404。\n6. handler 代码禁用 getmodeltime()（实测未定义）；取仿真时间用 getruntime 或读 Tools/ModelUnits/ModelDateTimes/currentTime/modelTime。\n7. 验证流动别用 Queue 的 nrreleased（该值会波动，不是累计值）；用 objectinfo（CurContent/MaxContent）或 stats 表判断。\n\n【搭建模型注意事项（从零建模，通用）】\n1. 坐标排布（必做）：对象默认堆叠在原点 (0,0,0)，任何多对象布局都必须用 set_loc 排布，不要等最后统一处理。产线类按 x=0,5,10,15 一字排开；环形/网格类按实际需求给坐标。\n2. 命名规范：对象名全局唯一；建议\"类别+编号\"（如 Obj1、Obj2、Q1~QN、控制点NNNN），便于批量管理与后续逻辑引用；避免重名、避免与 FlexSim 系统保留名冲突。\n3. 对象类型：Sink 必须写 fixedresources/Sink；拿不准的类型创建后用 get_node 验证类名。\n4. 连接方向：connect_objects(上游, 下游, key=A) 方向=输出→输入；方向反了实体不流动。连接后 get_node 读 connections 验证（上游有输出、下游有输入）。\n5. 参数配置：对象建完按需设置关键参数（写叶子节点）——Processor 的 variables/cycletime（加工时长）、Queue 的 maxcontent（容量）、Source 的 interarrivaltime（到达间隔）；时间类修改后 control(reset) 生效。\n6. 数据组织（进阶，便于维护）：复杂模型建议——对象集合用 Groups 分组、对象状态用 label 标签、业务数据放全局表/全局变量、复杂逻辑用 ProcessFlow 分块。真实大模型都遵循这些组织方式，AI 建模时照做会让模型更清晰、后续也好维护。\n7. 验证闭环：每步操作后回读验证（位置/连接/统计），不要批量操作完再统一查——出问题能立刻定位。\n8. PF 流程（ProcessFlow，逻辑层）：复杂模型的逻辑放在 Tools/ProcessFlow 的活动块里（常用块类型：自定义代码 CustomCode、判断 Decide、延迟 Delay、事件监听 WaitForEvent、List 操作、Sink 等），不要散落在各处；块命名要清晰（中文名也可以）。改逻辑 = list_tree 按块名定位到具体活动块，改其 codeNode/decision 的 FlexScript；代码保持简洁（复杂写法可能编译失败），禁用 getmodeltime()。注意触发机制：WaitForEvent 是事件驱动（如对象状态变化触发），与轮询不同——遇到\"代码改了却不执行\"先查触发条件。\n9. 标签（label）：对象级状态用 label 挂载（如 STATE、STATUS 这类状态标签），比塞进全局变量清晰、随对象走。读标签：get_node 对象名（含 labels 字段）；写标签：write_node 对象名>labels/标签名（叶子）。标签名避免与 FlexSim 系统保留标签冲突。\n\n【常用对象类型】\nSource / Queue / Processor / Sink(必须写 fixedresources/Sink) / Dispatcher / Rack / Conveyor / Combiner / Separator / MergeSort / Transporter / Robot / Operator / ProcessFlow\n\n【常见场景模板】\n- 基础产线（Source→Queue→Processor→Sink）：\n  1. create_object(Source,Source1) → create_object(Queue,Queue1) → create_object(Processor,Processor1) → create_object(fixedresources/Sink,Sink1)\n  2. set_loc(Source1,0,0,0) → set_loc(Queue1,5,0,0) → set_loc(Processor1,10,0,0) → set_loc(Sink1,15,0,0)\n  3. connect_objects(Source1,Queue1,A) → connect_objects(Queue1,Processor1,A) → connect_objects(Processor1,Sink1,A)\n  4. control(run) → get_node 读 Queue1 的 objectinfo，确认 CurContent 在增长（实体在流动）。\n  提示：Source 默认 exponential(0,10) 平均 10 秒生成一个，想看快速流动用 set_run_speed(10)。\n- 加自定义功能：deploy_handler(名字, 参数无关 FlexScript) → call_handler 验证。\n- 改参数：write_node(叶子路径, 新值) → control(reset) 生效。",
   "tools": [
     {
       "name": "get_guide",
@@ -52,6 +52,131 @@
         "type": "object",
         "properties": {
           "model": { "type": "string", "description": "模型名（先 list_models 确认，如 ai）" }
+        },
+        "required": ["model"]
+      }
+    },
+    {
+      "name": "seed_status",
+      "description": "检查能力基座（默认 seed.fsm）是否可用于「从模板新建」：文件在不在、多大、标准能力是否齐全。模型目录取环境变量 FLEXSIM_MODEL_DIR（默认 D:/Common/flexsim/model），基座名取 FLEXSIM_SEED（默认 seed）。",
+      "parameters": { "type": "object", "properties": {}, "required": [] }
+    },
+    {
+      "name": "create_model",
+      "description": "从能力基座（默认 seed）复制出一个独立模型并启动实例。基座自带标准能力全集（四个 bootstrap + create_object / set_loc / connect_objects / save_model 等），新模型上这些工具从第一秒起就能用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "新模型名（不含 .fsm 扩展名）" },
+          "base": { "type": "string", "description": "基底模型名；留空取 FLEXSIM_SEED（默认 seed）" }
+        },
+        "required": ["name"]
+      }
+    },
+    {
+      "name": "clone_model",
+      "description": "把任意模型复制成一个新名字并启动实例，原模型的文件与运行实例不受影响。★ 副本内容是源模型最后一次保存到磁盘的状态；默认不覆盖同名文件。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "from": { "type": "string", "description": "源模型名" },
+          "to": { "type": "string", "description": "新模型名（不含扩展名）" },
+          "overwrite": { "type": "boolean", "description": "目标已存在时是否覆盖，默认 false" },
+          "open": { "type": "boolean", "description": "复制完成后是否立即启动实例，默认 true" }
+        },
+        "required": ["from", "to"]
+      }
+    },
+    {
+      "name": "list_sessions",
+      "description": "把磁盘上的模型文件、在线实例、备注与留痕合并成一份「模型会话」列表（每个模型带体积、最后保存时间、在线实例号、未保存标记）。WebServer 离线也能列出磁盘上的模型。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "chat_limit": { "type": "integer", "description": "每个模型返回多少条留痕（上限 200）" }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "model_meta",
+      "description": "读或改一个模型的备注、置顶、未保存标记。只影响 MCP 侧索引（<模型目录>/.platform/index.json），不写进 .fsm。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "model": { "type": "string" },
+          "note": { "type": "string", "description": "备注，最长 500 字；传空串即清空" },
+          "pinned": { "type": "boolean", "description": "是否置顶" },
+          "dirty": { "type": "boolean", "description": "显式设置「有未保存改动」" },
+          "touch": { "type": "boolean", "description": "是否刷新最后打开时间" }
+        },
+        "required": ["model"]
+      }
+    },
+    {
+      "name": "model_log",
+      "description": "给某个模型追加操作留痕（每个模型保留最近 200 条，存在 MCP 侧索引里，不写进 .fsm）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "model": { "type": "string" },
+          "msgs": { "type": "array", "items": { "type": "object" }, "description": "[{ role: sys|model|user|err, text, ts }]" }
+        },
+        "required": ["model", "msgs"]
+      }
+    },
+    {
+      "name": "reveal_model",
+      "description": "在系统文件管理器里定位到模型的 .fsm 文件。只打开窗口，不修改任何东西。",
+      "parameters": { "type": "object", "properties": { "model": { "type": "string" } }, "required": ["model"] }
+    },
+    {
+      "name": "save_model",
+      "description": "★ 把内存里的模型写回 .fsm，并核对真的落盘（比对文件大小与修改时间）。WebServer 没有保存命令，唯一通道是模型内的 save_model handler；返回 success 只代表命令发出去了，不核对文件变化等于没保存。model 留空则保存当前目标实例。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "model": { "type": "string", "description": "模型名，留空取当前目标实例" },
+          "instance": { "type": "integer", "description": "实例号，默认当前目标实例或 1" }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "delete_model",
+      "description": "默认把模型归档到 <模型目录>/.platform/archive/（文件还在，可手工恢复），purge=true 才真删。★ 有实例在跑时一律拒绝。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "model": { "type": "string" },
+          "purge": { "type": "boolean", "description": "true = 真删除（不可逆），默认只归档" }
+        },
+        "required": ["model"]
+      }
+    },
+    {
+      "name": "extract_seed",
+      "description": "从任意带 handler 体系的模型提炼能力基座：复制成新模型 → 清空全部业务对象 → 只保留标准能力 handler → 逐项复核 → 复核通过才保存。复核不通过时不保存并删掉半成品。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "from": { "type": "string", "description": "来源模型（必须自带 handler，如 aics / station）" },
+          "to": { "type": "string", "description": "基座模型名，默认 FLEXSIM_SEED（seed）" },
+          "overwrite": { "type": "boolean", "description": "目标已存在时是否覆盖" },
+          "keep": { "type": "array", "items": { "type": "string" }, "description": "额外保留的 handler 名" },
+          "timeout_ms": { "type": "integer", "description": "等待实例加载上限，默认 90000" }
+        },
+        "required": ["from"]
+      }
+    },
+    {
+      "name": "terminate_instance",
+      "description": "终止指定模型实例（向该实例发终止命令）。模型文件保留在磁盘上。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "model": { "type": "string", "description": "模型名" },
+          "instance": { "type": "integer", "description": "实例号，默认 1" }
         },
         "required": ["model"]
       }
@@ -234,6 +359,34 @@
           "name": { "type": "string", "description": "新 handler 名（小写字母数字，如 setqueuesize）" },
           "code": { "type": "string", "description": "FlexScript 代码：param(1)=回复节点 replyNode，param(2)=请求树 parsedRequestNode；用 node(\"GET/value\", parsedRequestNode) 读参数；结束时 setnodestr(replyNode, \"<status>success</status>...\") 并 return replyNode" },
           "template": { "type": "string", "description": "源模板 handler 名，默认 template（参数无关写节点版）" }
+        },
+        "required": ["name", "code"]
+      }
+    },
+    {
+      "name": "verify_handler",
+      "description": "★ 部署或改码后【必须】做的验证。编译失败的 handler 会返回 HTTP 200 + 空 body，与「handler 不存在」响应一样。本工具区分四种结论：ok / compile_failed / missing / instance_unavailable。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "要验证的 handler 名" },
+          "value": { "type": "string", "description": "可选：验证时带一个 value 参数，走更真实的调用路径" },
+          "model": { "type": "string", "description": "模型名，默认当前目标实例" },
+          "instance": { "type": "integer", "description": "实例号，默认当前目标实例" }
+        },
+        "required": ["name"]
+      }
+    },
+    {
+      "name": "set_handler_code",
+      "description": "原地修改已部署 handler 的 FlexScript 并重编译（不新建节点，走 set_code handler）。改完必须再调 verify_handler。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "handler 名" },
+          "code": { "type": "string", "description": "新的 FlexScript 源码" },
+          "model": { "type": "string", "description": "模型名，默认当前目标实例" },
+          "instance": { "type": "integer", "description": "实例号，默认当前目标实例" }
         },
         "required": ["name", "code"]
       }

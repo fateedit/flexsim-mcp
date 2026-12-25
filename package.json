@@ -38,7 +38,7 @@
   },
   "scripts": {
     "start": "node server/mcp-server.cjs",
-    "test": "node tests/test-mcp-protocol.cjs",
-    "check": "node --check server/mcp-server.cjs && node -e \"require('./server/registry.json')\""
+    "test": "node tests/test-mcp-protocol.cjs && node tests/test-model-tools.cjs",
+    "check": "node --check server/mcp-server.cjs && node --check server/model-store.js && node --check server/session-store.js && node -e \"require('./server/registry.json')\""
   }
 }
