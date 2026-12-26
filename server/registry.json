@@ -160,7 +160,7 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "from": { "type": "string", "description": "来源模型（必须自带 handler，如 aics / station）" },
+          "from": { "type": "string", "description": "来源模型（必须自带 handler 的业务模型）" },
           "to": { "type": "string", "description": "基座模型名，默认 FLEXSIM_SEED（seed）" },
           "overwrite": { "type": "boolean", "description": "目标已存在时是否覆盖" },
           "keep": { "type": "array", "items": { "type": "string" }, "description": "额外保留的 handler 名" },
@@ -230,7 +230,7 @@
     },
     {
       "name": "set_loc",
-      "description": "如未先读操作指南，请先调用 get_guide。设置对象坐标（x/y/z）。通过按名字写入 spatial/spatialx|y|z 实现（对货架也正确：货架 spatial/1..3 是尺寸不是坐标，写它们会把货架改尺寸导致拒收货），不依赖模型侧 set_loc handler（只装 4 个基础 handler 即可用）。注意：多个对象创建后默认堆叠在原点 (0,0,0)，创建后必须用本工具排布位置（如产线按 x=0,5,10,15 一字排开）。",
+      "description": "如未先读操作指南，请先调用 get_guide。设置对象坐标（x/y/z）。通过按名字写入 spatial/spatialx|y|z 实现（对尺寸型库对象也正确：部分库对象的 spatial/1..3 是尺寸而非坐标，直接写它们会改尺寸造成异常），不依赖模型侧 set_loc handler（只装 4 个基础 handler 即可用）。注意：多个对象创建后默认堆叠在原点 (0,0,0)，创建后必须用本工具排布位置（如产线按 x=0,5,10,15 一字排开）。",
       "parameters": {
         "type": "object",
         "properties": {

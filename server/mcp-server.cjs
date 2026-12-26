@@ -769,8 +769,9 @@ async function executeTool(name, args) {
     }
     case 'set_loc': {
       // 不依赖模型侧 set_loc handler：用 template 写坐标节点。
-      // ★ 必须按名字写 spatial/spatialx|y|z：货架（Rack）的 spatial/1..3 是【尺寸】（宽/深/高），
-      //   位置在 spatial/5..7；写 spatial/1..3 会改货架尺寸（深度变 0/负值后货架拒收货、上游积压）。
+      // ★ 必须按名字写 spatial/spatialx|y|z：部分库对象（尺寸型 FixedResource）的
+      //   spatial/1..3 是【尺寸】（宽/深/高）而非坐标，位置在 spatial/5..7；
+      //   直接写 spatial/1..3 会改尺寸，导致对象异常、上游积压。
       const obj = String(args.object || '')
       const x = Number(args.x ?? 0)
       const y = Number(args.y ?? 0)

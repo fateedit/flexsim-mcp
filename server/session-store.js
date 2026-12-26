@@ -57,7 +57,7 @@ function groupInstances(instances) {
 /** 留痕条目收敛成固定形状 */
 function normalizeMsg(m) {
   if (!m || typeof m !== 'object') return null;
-  // 纯空白（例如只点了"运行"没产生文本）不入库，否则留痕会被空行撑满
+  // 纯空白（例如只点了"运行"没产生文本）不记入留痕，否则会被空行撑满
   const trimmed = typeof m.text === 'string' ? m.text.trim() : '';
   if (!trimmed) return null;
   const text = trimmed.slice(0, CHAT_TEXT_MAX);
